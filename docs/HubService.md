@@ -11,8 +11,24 @@ so are Swift services and the v57 apps that talk to a hub.
 It is the Swift port of the TypeScript reference, [hub-service](https://github.com/v57/hub-service). The concepts
 (paths, post and stream, settings, apps, the wire contract) are explained once in
 [the hub-service guide](https://github.com/v57/hub-service/blob/main/docs/README.md); this page covers the Swift API.
-It is not a hub: to run one in Swift, see `HubServer` in the Hub project. Drawing service apps is
-[HubUI](HubUI.md)'s job.
+It is not a hub: to run one in Swift, see [HubServer](https://github.com/v57/HubServer/blob/main/docs/HubServer.md).
+Drawing service apps is [HubUI](HubUI.md)'s job.
+
+## Platforms
+
+<!-- platforms: macos ios linux=partial windows=partial android=planned -->
+
+- **macOS 14, iOS and iPadOS 17, visionOS 1, tvOS 17, watchOS 10, Mac Catalyst 17**: the package's platforms (the
+  Observation macro sets the minimum). Keys use CryptoKit and the Keychain, and Hub Network shares get their
+  attestations from the local hub-net agent on their own. The Hub app is built on it.
+- **Linux**: builds with swift-crypto, and `KeyChain`'s Keychain locations store in the freedesktop Secret Service
+  (libsecret, through v57/SwiftUI's `SecretService`); Hub Network address checks parse with `inet_pton`. There is no
+  local agent for Hub Network shares: give `client.service.network.setAttestationProvider(_:)` one, or `publish`
+  throws `HubNetworkError.agentUnavailable`.
+- **Windows**: the manifest selects swift-crypto. Keys are files or memory only: `.keychain`, `KeychainConfiguration`
+  and `DeviceKey.keychain` don't exist there. Hub Network shares need an attestation provider, as on Linux.
+- **Android**: the manifest selects swift-crypto and Hub Network address checks have an Android path, but no build is
+  recorded.
 
 ## Getting started
 
@@ -43,7 +59,7 @@ struct Echo {
     client.profile.name = "Echo"
     client.profile.icon = .plain(text: "E", symbol: "arrow.left.arrow.right")
     _ = client.service
-      .post("echo/upper") { (text: String) in text.uppercased() }
+      .post("echo/upper") { (text: String) -> String in text.uppercased() }
       .stream("echo/count") { (to: Int, continuation) in
         for i in 1...max(to, 1) { continuation.yield(i) } // returning ends the stream
       }
@@ -62,8 +78,9 @@ struct Echo {
 
 `HubClient` is `@MainActor` and `@Observable`. It starts connecting in its initializer; register paths, apps and the
 profile right after creating it, before the connection opens. Paths added later reach the hub with
-`client.service.sendServiceUpdates()`. An owner has to allow a new service key before it can host paths (the Hub
-app shows it); a hub in local mode allows everything.
+`client.service.sendServiceUpdates()`. An owner has to allow a new service key before the hub routes calls to its
+paths (the Hub app shows the request), local mode included: `--local` only makes calls `default-allow`. While
+developing, start the hub with `--owner <SPKI>` (`keyChain.publicKey()`), since an owner's paths need no approval.
 
 ## Main API
 
@@ -73,21 +90,22 @@ app shows it); a hub in local mode allows everything.
 |---|---|
 | `HubClient(_ url: URL = HubClient.local, keyChain: KeyChain? = nil, connect: Bool = true, options: Options = Options())` | Connects. Without a `keyChain` the connection is anonymous: it can call public paths and publishes nothing |
 | `Options(hubKey:hubKeys:device:instance:alternateURLs:allowPlaintext:)` | A hub key known up front, where pins live, the device and instance name for certificates, other addresses of the same hub, plain `ws://` on a private network |
-| `send(_:)`, `send(_:_:)`, `send(_:_:timeout:)`, `send(_:_:context:)` | Posts; the return type picks the decoded output |
-| `values(_:)`, `values(_:_:)`, `values(_:_:context:)` | Streams, as an `AsyncSequence` |
+| `send(_:)`, `send(_:_:)`, `send(_:_:timeout:)`, `send(_:context:)`, `send(_:_:context:)` | Posts; the return type picks the decoded output |
+| `values(_:)`, `values(_:_:)`, `values(_:context:)`, `values(_:_:context:)` | Streams, as an `AsyncSequence` |
 | `oneValue(_:as:)`, `oneValue(_:_:as:)` | The first value of a stream, then cancels it |
 | `isConnected`, `isReady`, `waitUntilReady(timeout:)` | Connection state; `isReady` means the services are registered |
 | `info`, `hubKey`, `transport`, `currentURL` | `hub/info` as proven, the pinned key, how the connection travels (`HubTransport`), the address in use |
 | `profile` | `name` and `icon` (`Icon.plain(text:symbol:)`), sent as `hub/profile/update` on connect; the device's name and icon by default |
 | `stop()`, `shutdown(timeout:)` | Disconnect, or shut the service down gracefully first |
+| `reconnectNow()` | Tries at once instead of waiting out the backoff, for an app coming back to the front |
 | `apiList()` | `hub/api/list`, see [API descriptions](#api-descriptions) |
 | `devices` | The devices API, see [Devices](#devices-and-certificates) |
 | `pair(code:timeout:progress:)` | Pairs with a new hub-server and makes this key an owner ([README](../README.md#pairing-with-a-new-hub-server)) |
 
 Keys (`KeyChain`): `.file(URL)` (the raw 32-byte key), `.keychain(String)` (a Keychain item on Apple platforms, the
-Secret Service on Linux), `KeyChain(keychain: KeychainConfiguration)` (service, account, access group),
-`KeyChain(keyFile:)` (the Hub key file format of a TypeScript service's `auth` file and of `device.key`) and
-`KeyChain(.none)` (in memory, new each time). `keyChain.publicKey()` is the base64 SPKI key owners see.
+Secret Service on Linux), `try KeyChain(keychain: .init(service:account:accessGroup:))` (a `KeychainConfiguration`),
+`try KeyChain(keyFile:)` (the text of a Hub key file, the format of a TypeScript service's `auth` file and of
+`device.key`) and `KeyChain(.none)` (in memory, new each time). `keyChain.publicKey()` is the base64 SPKI key owners see.
 `keyChain.hubCredential(_:address:)` derives a separate key per hub address from a device key (`HubCredentials`,
 `HubAddress.canonical`), so what one hub sees means nothing on another.
 
@@ -97,18 +115,18 @@ Secret Service on Linux), `KeyChain(keychain: KeychainConfiguration)` (service, 
 
 | API | What it does |
 |---|---|
-| `post(_ path:, options:, request:)` | A request handler: `(Input) async throws -> Output`, `(Input) -> Void`, `() -> Output` or `() -> Void`. `Input` is `Decodable`, `Output` `Encodable` |
+| `post(_ path:, options:, request:)` | A request handler: `(Input) -> Output`, `(Input) -> Void`, `() -> Output` or `() -> Void`, each `async throws`. `Input` is `Decodable`, `Output` `Encodable`. Write the return type of a closure that returns a value: `{ (text: String) -> String in ... }` |
 | `stream(_ path:, options:, request:)` | A stream handler: `(Input, Continuation) async throws -> Void` or `(Continuation) async throws -> Void`; `yield` values, and returning (or throwing) ends the stream |
 | `app(_ app: App)` | Publishes an app, see [Apps](#apps) |
 | `group(enabled:)` | A `Group` of paths and apps that can be switched off and on together (`isEnabled`) |
 | `delegates`, `rateLimit` | Hub groups whose members may act for end users; the default per-caller limit |
 | `setReady(_:)`, `shutdown(timeout:)`, `health`, `runningCalls`, `acceptsCalls` | Readiness and graceful shutdown |
 | `apiDescriptions` | What the service says about its paths, as it will send them |
-| `network` | `HubNetworkService`: Hub Network shares (`publish(_:)`, `update`, `remove`, `publications`) through the local hub-net agent |
+| `network` | `HubNetworkService`: Hub Network shares (`publish(_:)`, `update`, `remove`, `publications`) through the local hub-net agent (see [Platforms](#platforms)) |
 
 ### Options: who may call, limits, descriptions
 
-`HubService.Options` is the third argument of `post` and `stream`:
+`HubService.Options` is the `options:` argument of `post` and `stream`:
 
 | Option | Meaning |
 |---|---|
@@ -120,9 +138,10 @@ Secret Service on Linux), `KeyChain(keychain: KeychainConfiguration)` (service, 
 | `isPublic` | Callable by anyone on a hub in `default-deny` mode |
 | `shutdown` | `.wait` (posts' default) or `.end` (streams' default) |
 | `title`, `description`, `inputSchema`, `outputSchema`, `annotations`, `deriveSchemas` | [API descriptions](#api-descriptions) |
-| `permissions` | The older permission label (`Permissions(group:name:)`), sent for hubs that use it |
+| `permissions` | A permission name for the path (`Permissions(group:name:)`), sent with its header |
 
 ```swift
+// `posts` is your storage, a `Sendable` type with `async` methods
 client.service.delegates = ["gateways"]
 _ = client.service
   .post("posts/create", options: .init(auth: .user, rateLimit: RateLimit(limit: 30, window: 60))) { (post: NewPost) in
@@ -180,7 +199,8 @@ struct Note: Codable, Sendable {
   var updatedAt: Date
 }
 
-/// `NotesStore` is your storage: `search(_:) async -> [Note]`, `delete(_:) async`, `changes() -> AsyncStream<[Note]>`
+/// `NotesStore` is your storage, a `Sendable` type: `search(_:) async -> [Note]`, `delete(_:) async`,
+/// `changes() -> AsyncStream<[Note]>`
 @MainActor
 func serveNotes(on client: HubClient, notes: NotesStore) {
   _ = client.service
@@ -221,7 +241,7 @@ for api in try await client.apiList() where api.path.hasPrefix("notes/") {
   print(api.id, "-", api.title ?? "", api.annotations?.readOnlyHint == true)
 }
 // notes/changes stream - Watch notes true
-// notes/delete post - false
+// notes/delete post -  false
 // notes/search post - Search notes true
 
 for try await list: [ApiDescription] in client.values("hub/api/list") {
@@ -298,11 +318,11 @@ let client = HubClient(url, keyChain: .keychain("com.example.Notes"), options: .
 
 Certificates last at most 7 days and are signed again when needed. `instance` names this service on the device
 (defaults to the profile name). `client.devices` is the devices API: `list()`, `pending()`, `request()` (this device's
-own state), `data(_:)`, `approve`, `rename`, `remove`, `revoke`, grants (`grants()`, `addGrant`, `removeGrant`),
+own state), `data(_:)`, `approve`, `deny`, `rename`, `remove`, `revoke`, grants (`grants()`, `addGrant`, `removeGrant`),
 the security mode, providers of a path (`providers(_:)`), and child devices (`attachRequests()`, `askAttach`,
 `attach(_:signingWith:hubKey:)`, `detach`, `setLinked`). Show `PendingDevice.verifiedCode(hubKey:)`, not the hub's
 own `safetyCode`, so the code is checked against the key you pinned. `client.report(every:description:data:)` takes
-the device's reporter role (`DeviceDescription`, `DeviceData`). The protocol is sections 3, 4, 13 and 14 of the Hub
+the device's reporter role (`DeviceDescription`, `DeviceData`) and `stopReporting()` gives it up. The protocol is sections 3, 4, 13 and 14 of the Hub
 protocol.
 
 ### Apps
@@ -314,7 +334,7 @@ the `@ElementBuilder` result builder:
 ```swift
 let hash = HAction(path: "hasher/all", body: .single("value"), output: .multiple(["sha256": "sha256"]))
 _ = client.service
-  .post("hasher/all") { (value: String) in ["sha256": sha256(value)] }
+  .post("hasher/all") { (value: String) -> [String: String] in ["sha256": sha256(value)] } // sha256: your hex digest
   .app(App(header: AppHeader(type: .app, name: "Hasher", path: "hasher/ui"), data: ["value": .string(""), "sha256": .string("")]) {
     HTextField(value: "value", placeholder: "Text to hash", action: hash)
     HCell(title: .text(HText(value: "SHA 256")), subtitle: .text(HText(value: "$sha256")))
@@ -325,17 +345,6 @@ _ = client.service
 `app.widget(sizes:body:bodies:)` makes it a Home widget too. A Swift app sends one event: it has no live state yet,
 and `Element.Files` has no public initializer. The binding rules and elements are in hub-service's
 [Apps](https://github.com/v57/hub-service/blob/main/docs/apps.md); [HubUI](HubUI.md) draws them.
-
-## Platform notes
-
-- **macOS 14, iOS and iPadOS 17, visionOS 1, tvOS 17, watchOS 10, Mac Catalyst 17**: the package's platforms (the
-  Observation macro sets the minimum). Keys use CryptoKit and the Keychain. Built and tested on macOS; the Hub app
-  ships on it.
-- **Linux**: builds (since 2026-10-28) with swift-crypto, and `KeyChain`'s Keychain locations store in the freedesktop
-  Secret Service (libsecret, through v57/SwiftUI's `SecretService`); Hub Network address checks parse with
-  `inet_pton`. File keys work everywhere.
-- **Windows, Android**: the manifest selects swift-crypto for them and file keys work, but no build or test is
-  recorded; there is no Keychain storage there.
 
 ## Testing
 
@@ -357,3 +366,15 @@ it needs few for an app's tests:
 - `HubClient.test` is a client that never connects, for SwiftUI previews that don't call the hub.
 - For a service's behaviour over a real hub, start hub-server in local mode and point a client at it, as the live
   suites do.
+
+## Related
+
+- [HubUI](HubUI.md): draws the apps, widgets and web apps services publish, in the same package.
+- [ChannelSwift](https://github.com/v57/ChannelSwift/blob/main/docs/ChannelSwift.md): the transport underneath. Its
+  `Channel` module gives `HubClient.channel`, the `Values` sequences and `ChannelError`.
+- [hub-service](https://github.com/v57/hub-service/blob/main/docs/README.md): the TypeScript reference and the guide to
+  writing services, with [Service features](https://github.com/v57/hub-service/blob/main/docs/service-features.md),
+  [API descriptions](https://github.com/v57/hub-service/blob/main/docs/api-descriptions.md) and
+  [Apps](https://github.com/v57/hub-service/blob/main/docs/apps.md).
+- [HubServer](https://github.com/v57/HubServer/blob/main/docs/HubServer.md): a hub in Swift, and
+  [hub-server](https://github.com/v57/hub-server), the TypeScript hub the examples run against.
