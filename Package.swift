@@ -1,7 +1,8 @@
 // swift-tools-version: 6.3
 import PackageDescription
 
-#if canImport(CryptoKit)
+// V57_ANDROID: cross-compiling for Android from a Mac, where the manifest itself runs.
+#if canImport(CryptoKit) && !V57_ANDROID
 let package = Package(
   name: "HubService",
   platforms: [.macOS(.v14), .iOS(.v17), .visionOS(.v1), .tvOS(.v17), .watchOS(.v10), .macCatalyst(.v17)],
@@ -53,8 +54,9 @@ let package = Package(
   ]
 )
 
-#if os(Linux)
-// The Keychain off Apple platforms: the freedesktop Secret Service through v57/SwiftUI's SecretService (libsecret)
+#if os(Linux) || V57_ANDROID
+// The Keychain off Apple platforms: v57/SwiftUI's SecretService (the freedesktop Secret Service through libsecret, the
+// Android Keystore)
 for target in package.targets where target.name == "HubService" {
   target.dependencies.append(.product(name: "SecretService", package: "SwiftUI"))
 }

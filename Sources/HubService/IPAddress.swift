@@ -33,7 +33,7 @@ private func parseAddress(_ string: String, family: Int32, size: Int) -> Data? {
   // Network accepts a zone ("fe80::1%eth0"); the bytes are the part before it.
   let host = string.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
   var buffer = [UInt8](repeating: 0, count: 16)
-  let result = buffer.withUnsafeMutableBytes { inet_pton(family, host, $0.baseAddress) }
+  let result = buffer.withUnsafeMutableBytes { inet_pton(family, host, $0.baseAddress!) }
   return result == 1 ? Data(buffer.prefix(size)) : nil
 }
 #endif
