@@ -1,6 +1,6 @@
 import Foundation
 
-#if !canImport(Network)
+#if !canImport(Darwin)
 #if canImport(Glibc)
 import Glibc
 #elseif canImport(Musl)

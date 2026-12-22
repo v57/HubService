@@ -1,5 +1,5 @@
 import Foundation
-#if canImport(Network)
+#if canImport(Darwin)
 import Network
 #endif
 #if canImport(CryptoKit)
@@ -720,7 +720,7 @@ public final class HubNetworkService {
     configureIdentity(serviceKey: keyChain.publicKey()) { challenge in
       keyChain.sign(text: challenge)
     }
-#if canImport(Network)
+#if canImport(Darwin)
     useAppleLocalAgent()
 #endif
   }

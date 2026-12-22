@@ -1,6 +1,6 @@
 import Foundation
 
-#if canImport(Network)
+#if canImport(Darwin)
 import Network
 
 public actor AppleLocalNetworkAgent {
