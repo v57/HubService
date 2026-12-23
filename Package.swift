@@ -41,6 +41,7 @@ let package = Package(
     ]),
     .target(name: "HubUI", dependencies: [
       "HubService", .product(name: "Channel", package: "ChannelSwift"), .product(name: "SwiftUI", package: "SwiftUI"),
+      .product(name: "Charts", package: "SwiftUI"),
     ]),
     .testTarget(
       name: "HubServiceTests",
